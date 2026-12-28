@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
+import { flushSync } from "react-dom";
+import Editor, { type OnMount } from "@monaco-editor/react";
 import Image from "next/image";
+import FileTabs, { tabId } from "./file-tabs";
 
 const DEFAULT_CODE = `package main
 
@@ -15,6 +17,8 @@ func main() {
 \tfmt.Println("Hello", name)
 }
 `;
+
+const NEW_FILE = "package main\n\n";
 
 type RunResponse = {
   stdout: string;
@@ -35,7 +39,10 @@ type RunState =
   | "connection-error";
 
 export default function Home() {
-  const [code, setCode] = useState(DEFAULT_CODE);
+  const [files, setFiles] = useState([
+    { id: 0, name: "main.go", content: DEFAULT_CODE },
+  ]);
+  const [openId, setOpenId] = useState(0);
   const [input, setInput] = useState("Dhawal");
   const [stdout, setStdout] = useState("");
   const [stderr, setStderr] = useState("");
@@ -46,6 +53,37 @@ export default function Home() {
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [state, setState] = useState<RunState>("idle");
   const controller = useRef<AbortController | null>(null);
+  const editor = useRef<Parameters<OnMount>[0] | null>(null);
+  const nextId = useRef(1);
+  const openFile = files.find((file) => file.id === openId) ?? files[0];
+
+  function changeOpenFile(change: { name?: string; content?: string }) {
+    setFiles((files) =>
+      files.map((file) => (file.id === openId ? { ...file, ...change } : file)),
+    );
+  }
+
+  function addFile(name: string, startTyping: boolean) {
+    // An id is never used again, because the editor remembers the cursor for it.
+    const id = nextId.current++;
+
+    flushSync(() => {
+      setFiles((files) => [...files, { id, name, content: NEW_FILE }]);
+      setOpenId(id);
+    });
+
+    // The editor shows the new file by now. Its last line is the empty one.
+    if (startTyping) {
+      editor.current?.setPosition({ lineNumber: 3, column: 1 });
+      editor.current?.focus();
+    }
+  }
+
+  function deleteOpenFile() {
+    // The text and the undo history that the editor keeps for the file.
+    editor.current?.getModel()?.dispose();
+    setFiles((files) => files.filter((file) => file.id !== openId));
+  }
 
   function cancelRun() {
     controller.current?.abort();
@@ -55,6 +93,13 @@ export default function Home() {
   async function runCode() {
     const { signal } = (controller.current = new AbortController());
     const afterCancel = state === "cancelled";
+
+    // A single main.go goes out as `code`, so it also runs on a runner that
+    // doesn't know `files` yet. The two are not deployed together.
+    const program =
+      files.length === 1 && files[0].name === "main.go"
+        ? { code: files[0].content }
+        : { files: files.map(({ name, content }) => ({ name, content })) };
 
     setState("running");
     setStdout("");
@@ -73,7 +118,7 @@ export default function Home() {
         fetch(`${runnerURL}/run`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, input }),
+          body: JSON.stringify({ ...program, input }),
           signal,
         });
 
@@ -165,7 +210,14 @@ export default function Home() {
                 <span className="dot dot-yellow" />
                 <span className="dot dot-green" />
               </div>
-              <span className="term-path">main.go</span>
+              <FileTabs
+                files={files}
+                openId={openId}
+                onOpen={setOpenId}
+                onAdd={addFile}
+                onRename={(name) => changeOpenFile({ name })}
+                onDelete={deleteOpenFile}
+              />
 
               <div className="run-actions">
                 {/* Not the run button itself, so a double click on that
@@ -194,13 +246,23 @@ export default function Home() {
               </div>
             </div>
 
-            <div className="editor-wrap">
+            <div
+              id="file-editor"
+              role="tabpanel"
+              aria-labelledby={tabId(openId)}
+              className="editor-wrap"
+            >
               <Editor
                 height="100%"
                 language="go"
                 theme="golab-dark"
-                value={code}
-                onChange={(value) => setCode(value ?? "")}
+                // One path, one undo history. It has to survive a new name.
+                path={`file-${openId}`}
+                value={openFile.content}
+                onChange={(value) => changeOpenFile({ content: value ?? "" })}
+                onMount={(mounted) => {
+                  editor.current = mounted;
+                }}
                 beforeMount={(monaco) => {
                   monaco.editor.defineTheme("golab-dark", {
                     base: "vs-dark",
@@ -401,6 +463,7 @@ export default function Home() {
         }
 
         .golab-col {
+          min-width: 0;
           min-height: 0;
           display: flex;
           flex-direction: column;
@@ -469,6 +532,131 @@ export default function Home() {
           margin-left: auto;
           font-size: 10.5px;
           color: var(--muted);
+        }
+
+        .editor-window .term-bar {
+          position: relative;
+        }
+
+        .file-tabs {
+          flex: 1 1 0;
+          min-width: 0;
+          display: flex;
+          align-items: center;
+          gap: 2px;
+        }
+
+        .file-list {
+          position: relative;
+          min-width: 0;
+          display: flex;
+          gap: 2px;
+          overflow-x: auto;
+          scrollbar-width: none;
+        }
+
+        .file-tab {
+          flex: 0 0 auto;
+          max-width: 180px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          background: transparent;
+          border: 1px solid transparent;
+          border-radius: 6px;
+          padding: 3px 8px;
+          font-family: inherit;
+          font-size: 12px;
+          color: var(--text);
+          opacity: 0.6;
+          cursor: pointer;
+          transition: color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .file-tab:hover {
+          color: var(--cyan);
+        }
+
+        .file-tab[aria-selected="true"] {
+          border-color: var(--panel-border);
+          background: var(--panel);
+          opacity: 1;
+        }
+
+        .file-tab:focus-visible {
+          outline-offset: -2px;
+        }
+
+        .file-actions {
+          margin-left: auto;
+          display: flex;
+          gap: 2px;
+        }
+
+        .file-btn {
+          flex: 0 0 auto;
+          width: 24px;
+          height: 24px;
+          display: grid;
+          place-items: center;
+          background: transparent;
+          border: none;
+          border-radius: 6px;
+          font-family: inherit;
+          font-size: 15px;
+          color: var(--muted);
+          cursor: pointer;
+          transition: color 0.15s ease, background 0.15s ease;
+        }
+
+        .file-btn:hover:not(:disabled) {
+          color: var(--cyan);
+          background: #0f1720;
+        }
+
+        .file-btn:disabled {
+          cursor: not-allowed;
+          opacity: 0.5;
+        }
+
+        .file-name {
+          flex: 1 0 130px;
+          max-width: 220px;
+        }
+
+        .file-name input {
+          width: 100%;
+          background: var(--panel);
+          border: 1px solid var(--cyan);
+          border-radius: 6px;
+          padding: 3px 8px;
+          font-family: inherit;
+          font-size: 12px;
+          color: var(--text);
+          outline: none;
+        }
+
+        .file-name input[aria-invalid="true"] {
+          border-color: var(--red);
+        }
+
+        .file-name input::placeholder {
+          color: #3d444d;
+        }
+
+        /* Over the first line of the code, so nothing moves. */
+        .file-problem {
+          position: absolute;
+          z-index: 20;
+          top: 100%;
+          left: 0;
+          right: 0;
+          margin: 0;
+          padding: 5px 12px;
+          border-bottom: 1px solid var(--panel-border);
+          background: #11161d;
+          font-size: 11.5px;
+          color: var(--red);
         }
 
         .run-actions {
@@ -632,6 +820,13 @@ export default function Home() {
           }
           .editor-window .editor-wrap {
             min-height: 320px;
+          }
+        }
+
+        /* Room for a tab next to the cancel and the run button. */
+        @media (max-width: 480px) {
+          .editor-window .term-dots {
+            display: none;
           }
         }
 

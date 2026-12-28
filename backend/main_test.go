@@ -47,7 +47,7 @@ func TestRunValidation(t *testing.T) {
 	// Even if validation regresses, never invoke the developer's Docker CLI.
 	t.Setenv("PATH", t.TempDir())
 	tooLong := strings.Repeat("x", 10*1024+1)
-	largeBody := `{"code":"x","extra":"` + strings.Repeat("x", 32*1024) + `"}`
+	largeBody := `{"code":"x","extra":"` + strings.Repeat("x", maxBodySize) + `"}`
 	for _, tc := range []struct {
 		name, method, body string
 		status             int

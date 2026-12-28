@@ -18,7 +18,7 @@ The frontend is a Next.js application with a Monaco editor. The backend is a Go 
 
 GoLab uses separate Docker images for compilation and runtime execution. Each submission receives a fresh temporary workspace, while a persistent Go build-cache volume is reused to reduce compilation time for subsequent runs.
 
-The current release is a single-file Go playground. The long-term product
+The current release is a Go playground. The long-term product
 direction is a Go-first coding-practice platform with curated challenges,
 judging, learning paths, and contests. Java and JavaScript may be considered
 after the Go experience and secure execution model are established. These are
@@ -55,7 +55,7 @@ GolangForAll wants a playground that:
 
 ## 4. Non-goals for the current playground
 
-- Multi-file / multi-package Go projects.
+- Multi-package Go projects.
 - User accounts, saved snippet history, or authentication.
 - Challenge libraries, judged submissions, and contests.
 - Support for languages other than Go.
@@ -101,7 +101,7 @@ GolangForAll wants a playground that:
 |---|---|---|
 | F1 | Editor supports Go syntax highlighting and is pre-populated with a runnable example. | ✅ implemented |
 | F2 | A dedicated stdin field lets the user supply input consumed through standard input. | ✅ implemented |
-| F3 | Run action POSTs `{ code, input }` to `${NEXT_PUBLIC_RUNNER_URL}/run` and disables itself while in flight. | ✅ implemented |
+| F3 | Run action POSTs `{ code, input }`, or `{ files, input }` for several files, to `${NEXT_PUBLIC_RUNNER_URL}/run` and disables itself while in flight. | ✅ implemented |
 | F4 | Runner returns stdout, stderr, exit code, runtime, compile time, execution time, and total time. | ✅ implemented |
 | F5 | Non-2xx responses and network failures are handled as distinct UI states from program stderr. | ✅ implemented |
 | F6 | UI reflects run state: idle / running / ok / error / connection-error. | ✅ implemented |
@@ -221,7 +221,7 @@ Go runner service
    │
    ├── Create temporary workspace
    │
-   ├── Write submitted code → <tmp>/main.go
+   ├── Write submitted files → <tmp>/main.go, ...
    │
    ├── Start compiler Docker container
    │       │
@@ -358,7 +358,6 @@ Should the 5-second runtime timeout remain fixed, or should individual tutorial 
 * Surface output truncation explicitly in the UI.
 * Improve timing display so compile time and execution time are both visible to users.
 * Add shareable snippet URLs.
-* Add multi-file Go project support.
 * Explore pre-warmed compiler/runtime workers to reduce container startup latency.
 * Explore stronger sandboxing such as gVisor or Firecracker if GoLab grows into a larger public execution service.
 * Move deployment from manual SSH + `deploy.sh` to CI/CD.

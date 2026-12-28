@@ -19,6 +19,10 @@ const (
 	maxInputSize  = 10 * 1024       // 10 KB
 	maxOutputSize = 1 * 1024 * 1024 // 1 MB
 
+	// Enough for the largest files and stdin: JSON takes two bytes for a line
+	// break, a tab, a quote and a backslash. The rest is for the names.
+	maxBodySize = 2*(maxFilesSize+maxInputSize) + 4*1024 // 88 KB
+
 	compileTimeout = 90 * time.Second
 	runTimeout     = 5 * time.Second
 
@@ -32,9 +36,11 @@ const (
 // Keep the MVP single-job for the small EC2 instance.
 var runLock sync.Mutex
 
+// RunRequest has either Code, for a single main.go, or Files.
 type RunRequest struct {
-	Code  string `json:"code"`
-	Input string `json:"input"`
+	Code  string       `json:"code"`
+	Files []SourceFile `json:"files"`
+	Input string       `json:"input"`
 }
 
 type RunResponse struct {
@@ -166,6 +172,7 @@ func compileInDocker(
 	parent context.Context,
 	dir string,
 	image string,
+	files []SourceFile,
 ) (string, int, int64, error) {
 
 	ctx, cancel := context.WithTimeout(
@@ -229,7 +236,10 @@ func compileInDocker(
 		"-trimpath",
 		"-o",
 		"/workspace/program",
-		"/workspace/main.go",
+	}
+
+	for _, file := range files {
+		args = append(args, "/workspace/"+file.Name)
 	}
 
 	cmd := exec.CommandContext(
@@ -486,7 +496,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(
 		w,
 		r.Body,
-		32*1024,
+		maxBodySize,
 	)
 
 	var req RunRequest
@@ -501,22 +511,14 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	// Ends when the client goes away: a cancelled run, or a closed tab.
 	ctx := r.Context()
 
-	req.Code = strings.TrimSpace(req.Code)
-
 	// ---------------------------------------------------------
 	// Validation
 	// ---------------------------------------------------------
 
-	if req.Code == "" {
+	files, err := sourceFiles(req)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "Code cannot be empty",
-		})
-		return
-	}
-
-	if len(req.Code) > maxCodeSize {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "Code too large. Maximum size is 10 KB.",
+			"error": err.Error(),
 		})
 		return
 	}
@@ -539,7 +541,8 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	)
 
 	log.Println("========== NEW DOCKER RUN ==========")
-	log.Printf("Code size: %d bytes", len(req.Code))
+	log.Printf("Files: %d", len(files))
+	log.Printf("Code size: %d bytes", codeSize(files))
 	log.Printf("Input size: %d bytes", len(req.Input))
 
 	// ---------------------------------------------------------
@@ -566,17 +569,17 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := filepath.Join(dir, "main.go")
-
-	if err := os.WriteFile(
-		source,
-		[]byte(req.Code),
-		0644,
-	); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": "Could not write source file",
-		})
-		return
+	for _, file := range files {
+		if err := os.WriteFile(
+			filepath.Join(dir, file.Name),
+			[]byte(file.Content),
+			0644,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error": "Could not write source file",
+			})
+			return
+		}
 	}
 
 	log.Printf("Workspace: %s", dir)
@@ -597,6 +600,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		ctx,
 		dir,
 		compilerImage,
+		files,
 	)
 
 	// Nobody is waiting for an answer any more.

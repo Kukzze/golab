@@ -51,6 +51,9 @@ go run .
 
 `go test ./...` also checks compilation when a package has no test files.
 
+The rules for file names are in `backend/files.go` and, so that the editor can
+say what is wrong with a name, in `frontend/app/file-tabs.tsx`. Change both.
+
 ## Checks
 
 Run the frontend checks from the repository root:
