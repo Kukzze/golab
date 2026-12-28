@@ -78,6 +78,28 @@ If a check cannot run in your environment, mention that in the pull request.
 - List the checks you ran and their results.
 - Update relevant documentation when setup, behavior, or limits change.
 
+## Social Winter of Code (SWoC)
+
+If you are contributing under Social Winter of Code (SWoC), please:
+
+- Pick an open issue labeled `SWoC27` and comment on it with a short outline of
+  your approach **before starting work**. Wait for a maintainer to assign the
+  issue to you before opening a pull request.
+- **Explicitly mention that you are contributing under SWoC** in your issue and
+  pull request comments (for example, `Contributing under SWoC27`), so
+  maintainers can apply the `SWoC27` label and track your contribution properly.
+- Difficulty labels follow SWoC scope guidelines:
+  - `Beginner` — documentation updates, typos, small UI/accessibility fixes,
+    and `good first issue` tasks.
+  - `Intermediate` — bug fixes, tests, CI/tooling improvements, and moderate
+    enhancements.
+  - `Advanced` — substantial multi-step features, refactors, or architectural
+    changes.
+- All scored pull requests must be reviewed by a human maintainer (no spam or
+  low-effort submissions).
+- Follow the same setup, testing, and pull request guidelines as all other
+  contributions.
+
 By submitting a contribution, you agree that your contribution may be
 distributed under this repository's [MIT License](LICENSE). Identify any
 third-party or differently licensed material in your contribution.
