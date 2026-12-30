@@ -1,6 +1,5 @@
 # GoLab Backend — Complete AWS EC2 Deployment & Disaster Recovery Guide
 
-> **CRITICAL NOTICE:** Your active AWS account (`196591916069`) is scheduled to expire in approximately **25 days**. This document contains everything needed to reconstruct, redeploy, or migrate the live GoLab Backend service to **any new AWS account or cloud VPS provider (DigitalOcean, Hetzner, Linode, GCP, Azure)** in under 5 minutes without losing any configurations or code.
 
 All live server assets, configurations, and scripts from the running EC2 instance (`i-01f086c5a44746100`) have been safely backed up in the [`ec2-deployment/`](file:///c:/Users/dhawa/OneDrive/Desktop/code/golab/ec2-deployment) directory of this repository.
 
