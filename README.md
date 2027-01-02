@@ -35,7 +35,8 @@ the [roadmap](ROADMAP.md) for the staged plan and current limitations.
 - One-click compile & run against a remote Go runner, with a shell-prompt-styled run control
 - Output pane showing `stdout` / `stderr` separately, plus exit code and runtime
 - Separate compile, execution, and total timing information from the runner
-- Clear run states: idle → running → succeeded / failed / runner unreachable
+- Clear run states: idle → running → succeeded / failed / cancelled / runner unreachable
+- A cancel button that stops the program on the runner too, not only in the browser
 - Sandboxed execution using Docker on the backend
 - Opt-in share links that reopen the code and stdin
 
@@ -261,6 +262,8 @@ Example response:
   "totalMs": 997
 }
 ```
+
+Closing the connection cancels the run. The runner stops the build or the program, removes its container and workspace, and is free for the next run after about a second at most.
 
 ### Response fields
 

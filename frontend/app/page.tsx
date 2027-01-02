@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import Image from "next/image";
 import { DEFAULT_CODE } from "@/lib/default-code";
@@ -16,7 +16,13 @@ type RunResponse = {
   totalMs?: number;
 };
 
-type RunState = "idle" | "running" | "ok" | "error" | "connection-error";
+type RunState =
+  | "idle"
+  | "running"
+  | "ok"
+  | "error"
+  | "cancelled"
+  | "connection-error";
 
 type Shared = { id: string; deleteKey: string | null };
 
@@ -56,6 +62,12 @@ export default function Home() {
   const [totalMs, setTotalMs] = useState<number | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [state, setState] = useState<RunState>("idle");
+  const controller = useRef<AbortController | null>(null);
+
+  function cancelRun() {
+    controller.current?.abort();
+    setState("cancelled");
+  }
 
   const [confirming, setConfirming] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -148,6 +160,9 @@ export default function Home() {
   }
 
   async function runCode() {
+    const { signal } = (controller.current = new AbortController());
+    const afterCancel = state === "cancelled";
+
     setState("running");
     setStdout("");
     setStderr("");
@@ -158,11 +173,21 @@ export default function Home() {
     setExitCode(null);
 
     try {
-      const response = await fetch(`${RUNNER_URL}/run`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, input }),
-      });
+      const send = () =>
+        fetch(`${RUNNER_URL}/run`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, input }),
+          signal,
+        });
+
+      let response = await send();
+
+      // The runner is busy for up to a second while it cleans up after a cancel.
+      for (let i = 0; afterCancel && response.status === 429 && i < 10; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        response = await send();
+      }
 
       const raw = await response.text();
 
@@ -190,6 +215,8 @@ export default function Home() {
       setExitCode(data.exitCode);
       setState(data.exitCode === 0 ? "ok" : "error");
     } catch (err) {
+      if (signal.aborted) return;
+
       console.error(err);
       setState("connection-error");
       setStderr("could not reach the GoLab runner. is it running?");
@@ -303,17 +330,31 @@ export default function Home() {
               </div>
               <span className="term-path">main.go</span>
 
-              <button
-                onClick={runCode}
-                disabled={isRunning || loading}
-                className="run-btn"
-                aria-label="Run Go program"
-              >
-                <span className="run-caret">{isRunning ? "…" : "$"}</span>
-                <span className="run-cmd">
-                  {isRunning ? "running" : "go run"}
-                </span>
-              </button>
+              <div className="run-actions">
+                {/* Not the run button itself, so a double click on that
+                    doesn't cancel the run it just started. */}
+                {isRunning && (
+                  <button
+                    onClick={cancelRun}
+                    className="run-btn"
+                    aria-label="Cancel the run"
+                  >
+                    <span className="cancel-caret">^C</span>
+                    <span>cancel</span>
+                  </button>
+                )}
+                <button
+                  onClick={runCode}
+                  disabled={isRunning || loading}
+                  className="run-btn"
+                  aria-label="Run Go program"
+                >
+                  <span className="run-caret">{isRunning ? "…" : "$"}</span>
+                  <span className="run-cmd">
+                    {isRunning ? "running" : "go run"}
+                  </span>
+                </button>
+              </div>
               <button
                 onClick={() => {
                   setConfirming(true);
@@ -405,6 +446,9 @@ export default function Home() {
               <p className="output-empty output-empty-running">
                 compiling and running program…
               </p>
+            )}
+            {state === "cancelled" && (
+              <p className="output-empty">run cancelled.</p>
             )}
             {stdout && (
               <>
@@ -619,8 +663,13 @@ export default function Home() {
           color: var(--muted);
         }
 
-        .run-btn {
+        .run-actions {
           margin-left: auto;
+          display: flex;
+          gap: 8px;
+        }
+
+        .run-btn {
           display: flex;
           align-items: center;
           gap: 6px;
@@ -702,6 +751,11 @@ export default function Home() {
 
         .run-cmd {
           color: var(--cyan);
+        }
+
+        .cancel-caret {
+          color: var(--red);
+          font-weight: 600;
         }
 
         .term-window-input {
@@ -791,7 +845,8 @@ export default function Home() {
           border: 1px solid var(--panel-border);
         }
 
-        .status-pill.idle {
+        .status-pill.idle,
+        .status-pill.cancelled {
           color: var(--muted);
         }
         .status-pill.running {
@@ -840,6 +895,7 @@ function StatusPill({ state }: { state: RunState }) {
     running: "running",
     ok: "exit 0",
     error: "failed",
+    cancelled: "cancelled",
     "connection-error": "no runner",
   };
   const announcements: Record<RunState, string> = {
@@ -847,6 +903,7 @@ function StatusPill({ state }: { state: RunState }) {
     running: "Running Go program",
     ok: "Program completed successfully",
     error: "Program failed",
+    cancelled: "Run cancelled",
     "connection-error": "Could not reach the GoLab runner",
   };
 

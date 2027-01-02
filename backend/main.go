@@ -23,6 +23,9 @@ const (
 	compileTimeout = 90 * time.Second
 	runTimeout     = 5 * time.Second
 
+	// For one docker command that removes a container.
+	removeTimeout = 10 * time.Second
+
 	defaultCompilerImage = "golab-compiler:latest"
 	defaultRuntimeImage  = "golab-runtime:latest"
 )
@@ -129,8 +132,31 @@ func getenv(key, fallback string) string {
 	return value
 }
 
-func removeContainer(name string) {
-	_ = exec.Command("docker", "rm", "-f", name).Run()
+// removeContainer removes the container if it exists, and says if it did.
+// It has its own time limit, because the request may be gone already.
+func removeContainer(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+
+	// docker prints the name of a container it removed, and nothing for one
+	// that doesn't exist.
+	out, err := exec.CommandContext(ctx, "docker", "rm", "-f", name).Output()
+
+	return err == nil && strings.TrimSpace(string(out)) == name
+}
+
+// removeCancelled removes the container of a cancelled run. Stopping the docker
+// command doesn't stop its container. If that happens while docker is still
+// creating it, the container only shows up a moment later, so look again for a
+// while.
+func removeCancelled(name string) {
+	for deadline := time.Now().Add(time.Second); ; {
+		if removeContainer(name) || time.Now().After(deadline) {
+			return
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // ---------------------------------------------------------
@@ -138,12 +164,13 @@ func removeContainer(name string) {
 // ---------------------------------------------------------
 
 func compileInDocker(
+	parent context.Context,
 	dir string,
 	image string,
 ) (string, int, int64, error) {
 
 	ctx, cancel := context.WithTimeout(
-		context.Background(),
+		parent,
 		compileTimeout,
 	)
 	defer cancel()
@@ -227,6 +254,17 @@ func compileInDocker(
 
 	runtimeMs := time.Since(start).Milliseconds()
 
+	if parent.Err() != nil {
+		log.Printf(
+			"Compilation cancelled. Removing %s",
+			containerName,
+		)
+
+		removeCancelled(containerName)
+
+		return "", 1, runtimeMs, parent.Err()
+	}
+
 	if ctx.Err() == context.DeadlineExceeded {
 
 		removeContainer(containerName)
@@ -258,6 +296,7 @@ func compileInDocker(
 // ---------------------------------------------------------
 
 func runInDocker(
+	parent context.Context,
 	dir string,
 	image string,
 	input string,
@@ -319,7 +358,7 @@ func runInDocker(
 	}
 
 	ctx, cancel := context.WithTimeout(
-		context.Background(),
+		parent,
 		runTimeout,
 	)
 	defer cancel()
@@ -348,6 +387,21 @@ func runInDocker(
 	err := cmd.Run()
 
 	runtimeMs := time.Since(start).Milliseconds()
+
+	// ---------------------------------------------------------
+	// CANCELLED
+	// ---------------------------------------------------------
+
+	if parent.Err() != nil {
+		log.Printf(
+			"Execution cancelled. Killing %s",
+			containerName,
+		)
+
+		removeCancelled(containerName)
+
+		return "", "", 1, runtimeMs, parent.Err()
+	}
 
 	// ---------------------------------------------------------
 	// TIMEOUT
@@ -447,6 +501,9 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Ends when the client goes away: a cancelled run, or a closed tab.
+	ctx := r.Context()
+
 	req.Code = strings.TrimSpace(req.Code)
 
 	// ---------------------------------------------------------
@@ -533,11 +590,16 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		compileExitCode,
 		compileRuntime,
 		compileErr := compileInDocker(
+		ctx,
 		dir,
 		compilerImage,
 	)
 
 	logger.Info("compile_finished", "duration_ms", compileRuntime, "exit_code", compileExitCode)
+	// Nobody is waiting for an answer any more.
+	if ctx.Err() != nil {
+		return
+	}
 	if compileExitCode == 124 {
 		outcome = "compile_timeout"
 		writeJSON(w, http.StatusOK, RunResponse{
@@ -576,12 +638,16 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		exitCode,
 		runtimeMs,
 		runErr := runInDocker(
+		ctx,
 		dir,
 		runtimeImage,
 		req.Input,
 	)
 
 	logger.Info("execution_finished", "duration_ms", runtimeMs, "exit_code", exitCode)
+	if ctx.Err() != nil {
+		return
+	}
 	if exitCode == 124 {
 		outcome = "execution_timeout"
 		writeJSON(w, http.StatusOK, RunResponse{
