@@ -43,11 +43,11 @@ async function errorMessage(response: Response) {
 }
 
 export default function Home() {
-  const shared = useSharedCode();
+  const embedShared = useSharedCode();
   const [typedCode, setCode] = useState<string | null>(null);
   const [typedInput, setInput] = useState<string | null>(null);
-  const code = typedCode ?? shared.code ?? DEFAULT_CODE;
-  const input = typedInput ?? shared.input ?? "Dhawal";
+  const code = typedCode ?? embedShared.code ?? DEFAULT_CODE;
+  const input = typedInput ?? embedShared.input ?? "Dhawal";
   const [stdout, setStdout] = useState("");
   const [stderr, setStderr] = useState("");
   const [runtimeMs, setRuntimeMs] = useState<number | null>(null);
@@ -59,7 +59,7 @@ export default function Home() {
 
   const [confirming, setConfirming] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [shared, setShared] = useState<Shared | null>(null);
+  const [sharedSnippet, setSharedSnippet] = useState<Shared | null>(null);
   const [shareNotice, setShareNotice] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -83,7 +83,7 @@ export default function Home() {
           const data = await response.json();
           setCode(data.code);
           setInput(data.input);
-          setShared({ id, deleteKey: savedKey(id) });
+          setSharedSnippet({ id, deleteKey: savedKey(id) });
           setShareNotice(
             `shared snippet, expires ${new Date(data.expiresAt).toLocaleDateString()}`,
           );
@@ -115,7 +115,7 @@ export default function Home() {
         try {
           localStorage.setItem(keyName(id), deleteKey);
         } catch {}
-        setShared({ id, deleteKey });
+        setSharedSnippet({ id, deleteKey });
         setConfirming(false);
         setShareNotice("link created. it expires in 30 days.");
       }
@@ -140,7 +140,7 @@ export default function Home() {
         localStorage.removeItem(keyName(id));
       } catch {}
       window.history.replaceState(null, "", window.location.pathname);
-      setShared(null);
+      setSharedSnippet(null);
       setShareNotice("snippet deleted. the link no longer works.");
     } catch {
       setShareNotice("could not reach the GoLab runner");
@@ -232,7 +232,7 @@ export default function Home() {
         </a>
       </header>
 
-      {(confirming || shared || shareNotice) && (
+      {(confirming || sharedSnippet || shareNotice) && (
         <section className="share-bar" aria-label="Share snippet">
           <p role="status">{shareNotice}</p>
 
@@ -263,24 +263,24 @@ export default function Home() {
             </>
           )}
 
-          {!confirming && shared && (
+          {!confirming && sharedSnippet && (
             <>
               <input
                 className="share-link"
                 aria-label="Share link"
                 readOnly
-                value={`${window.location.origin}/?s=${shared.id}`}
+                value={`${window.location.origin}/?s=${sharedSnippet.id}`}
                 onFocus={(e) => e.target.select()}
               />
-              {shared.deleteKey && (
+              {sharedSnippet.deleteKey && (
                 <>
                   <span>
                     delete key (kept in this browser):{" "}
-                    <code>{shared.deleteKey}</code>
+                    <code>{sharedSnippet.deleteKey}</code>
                   </span>
                   <button
                     className="share-btn"
-                    onClick={() => deleteSnippet(shared)}
+                    onClick={() => deleteSnippet(sharedSnippet)}
                   >
                     delete snippet
                   </button>
