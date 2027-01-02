@@ -31,8 +31,9 @@ const (
 var snippetID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type snippet struct {
-	Code  string `json:"code"`
-	Input string `json:"input"`
+	Code  string       `json:"code,omitempty"`
+	Files []SourceFile `json:"files,omitempty"`
+	Input string       `json:"input"`
 }
 
 type storedSnippet struct {
@@ -189,12 +190,17 @@ func (s *snippetStore) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.Code) == "" {
-		snippetError(w, http.StatusBadRequest, "Code cannot be empty")
-		return
-	}
-	if len(req.Code) > maxCodeSize {
-		snippetError(w, http.StatusBadRequest, "Code too large. Maximum size is 10 KB.")
+	if req.Files == nil {
+		if strings.TrimSpace(req.Code) == "" {
+			snippetError(w, http.StatusBadRequest, "Code cannot be empty")
+			return
+		}
+		if len(req.Code) > maxCodeSize {
+			snippetError(w, http.StatusBadRequest, "Code too large. Maximum size is 10 KB.")
+			return
+		}
+	} else if _, err := sourceFiles(RunRequest{Code: req.Code, Files: req.Files}); err != nil {
+		snippetError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if len(req.Input) > maxInputSize {
@@ -248,11 +254,16 @@ func (s *snippetStore) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"code":      stored.Code,
+	response := map[string]any{
 		"input":     stored.Input,
 		"expiresAt": expires.UTC().Format(time.RFC3339),
-	})
+	}
+	if stored.Files == nil {
+		response["code"] = stored.Code
+	} else {
+		response["files"] = stored.Files
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // DELETE /snippets/{id} with the key in X-Delete-Key.

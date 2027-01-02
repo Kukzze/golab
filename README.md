@@ -23,7 +23,7 @@ later, after the Go experience and secure execution model are mature. C++ is
 not part of the current direction.
 
 This is a product direction, not a feature list: these capabilities are not
-implemented yet. The current product remains a single-file Go playground. See
+implemented yet. The current product remains a Go playground. See
 the [roadmap](ROADMAP.md) for the staged plan and current limitations.
 
 ---
@@ -31,6 +31,7 @@ the [roadmap](ROADMAP.md) for the staged plan and current limitations.
 ## What it does
 
 - A Monaco-powered code editor pre-loaded with a working Go snippet
+- A tab per Go file, to split a program over several files and run them together
 - A dedicated stdin box so programs that read input (`fmt.Scanln`, `bufio.Scanner`, etc.) behave like a real terminal
 - One-click compile & run against a remote Go runner, with a shell-prompt-styled run control
 - Output pane showing `stdout` / `stderr` separately, plus exit code and runtime
@@ -56,6 +57,7 @@ golab/
 ├── backend/
 │   ├── go.mod
 │   ├── main.go                  # HTTP runner service: /health, /run
+│   ├── files.go                 # checks the submitted files
 │   ├── snippets.go              # shared snippet storage: /snippets
 │   ├── deploy.sh                # EC2 deployment script
 │   └── sandbox/
@@ -66,6 +68,7 @@ golab/
     ├── app/
     │   ├── layout.tsx
     │   ├── page.tsx             # main UI
+    │   ├── file-tabs.tsx        # the tabs above the editor
     │   ├── globals.css
     │   └── favicon.ico
     ├── public/
@@ -132,7 +135,7 @@ The frontend:
 
 1. Provides the code editor.
 2. Accepts program input through the stdin panel.
-3. Sends `{ code, input }` to the remote Go runner.
+3. Sends `{ code, input }`, or `{ files, input }` for several files, to the remote Go runner.
 4. Displays stdout, stderr, exit code, and runtime information.
 5. Handles running, success, failure, and connection-error states.
 
@@ -147,7 +150,7 @@ The frontend:
 For every submission, the runner:
 
 1. Creates a fresh temporary workspace.
-2. Writes the submitted source as `main.go`.
+2. Writes the submitted files into it. `code` becomes `main.go`.
 3. Compiles the code inside the dedicated compiler Docker image.
 4. Uses a persistent Go build cache volume to speed up repeated compilations.
 5. Runs the compiled binary inside a separate lightweight runtime Docker image.
@@ -249,6 +252,22 @@ Request:
 }
 ```
 
+A program with several files sends `files` instead of `code`:
+
+```json
+{
+  "files": [
+    { "name": "main.go", "content": "package main\n\nfunc main() { greet() }" },
+    { "name": "greet.go", "content": "package main\n\nfunc greet() { ... }" }
+  ],
+  "input": "Dhawal"
+}
+```
+
+The files are one package, and the compiler gets them in the order of the list. There are no folders, no `go.mod` and no cgo, so a program can only import the standard library.
+
+A file name has letters, digits, `_`, `-` and `.`, starts with a letter or a digit, and ends with `.go` but not with `_test.go`. Names that only differ in upper and lower case count as the same. All files are checked before the first one is written, and a request that breaks a rule gets status 400 with the reason in `error`.
+
 Example response:
 
 ```json
@@ -284,8 +303,8 @@ link has the form `/?s=<id>`.
 
 | Request                 | Body or header      | Success                                  |
 | ----------------------- | ------------------- | ---------------------------------------- |
-| `POST /snippets`        | `{ code, input }`   | `201` with `{ id, deleteKey, expiresAt }` |
-| `GET /snippets/{id}`    |                     | `200` with `{ code, input, expiresAt }`  |
+| `POST /snippets`        | `{ code, input }` or `{ files, input }` | `201` with `{ id, deleteKey, expiresAt }` |
+| `GET /snippets/{id}`    |                     | `200` with `{ code, input, expiresAt }` or `{ files, input, expiresAt }` |
 | `DELETE /snippets/{id}` | `X-Delete-Key: ...` | `204`                                    |
 
 Bad or oversized requests, and unknown fields such as program output, get
@@ -299,11 +318,11 @@ modification time, so preserve timestamps when copying the directory. Expired
 files are removed when requested, at startup and hourly. At most 1000 snippets
 are kept.
 
-**Privacy.** A snippet stores the code, the stdin and a SHA-256 hash of the
-delete key. It stores no run output, account or IP address. IDs are random, but
-there is no other access control: anyone with the link can read the snippet,
-and the server operator can read the files. Users should not share secrets or
-personal data.
+**Privacy.** A snippet stores the code or source files, the stdin and a SHA-256
+hash of the delete key. It stores no run output, account or IP address. IDs are
+random, but there is no other access control: anyone with the link can read the
+snippet, and the server operator can read the files. Users should not share
+secrets or personal data.
 
 **Deletion.** The creator's browser keeps the delete key in `localStorage` and
 shows a delete button. The share link alone cannot delete a snippet; deletion
@@ -323,8 +342,11 @@ the reader presses run. Add a rate limit at the reverse proxy if this is abused.
 
 | Limit                      | Value      |
 | -------------------------- | ---------- |
-| Request body size          | 32 KB      |
-| Max code size              | 10 KB      |
+| Request body size          | 88 KB      |
+| Max size of `code`         | 10 KB      |
+| Max number of `files`      | 10         |
+| Max size of all `files`    | 32 KB      |
+| Max length of a file name  | 64         |
 | Max stdin size             | 10 KB      |
 | Max stdout/stderr captured | 1 MB       |
 | Compile timeout            | 90 seconds |
@@ -586,7 +608,7 @@ Expected:
 
 ## Known limitations / things to harden next
 
-* GoLab currently supports a single submitted `main.go` file and does not provide general multi-file/module project support.
+* A program is a single package of up to 10 Go files. Folders, more packages and a `go.mod` of its own are not supported.
 * External package downloads are not supported because compilation runs without network access.
 * The runner currently serializes jobs with a single execution lock because it is designed for a small EC2 instance.
 * There is currently no rate limiting or abuse protection on `/run` or `/snippets`.
@@ -603,7 +625,7 @@ Expected:
 * [ ] Surface output-truncation in the UI
 * [x] Shareable snippet links
 * [ ] Better compiler/runtime timing display
-* [ ] Multi-file Go project support
+* [x] Multi-file Go project support
 * [ ] CI-based deployment instead of manual SSH + `deploy.sh`
 * [ ] Pre-warmed compiler/runtime workers for lower latency
 * [ ] More advanced execution monitoring and isolation

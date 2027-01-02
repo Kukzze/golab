@@ -1,6 +1,6 @@
 # GoLab Roadmap
 
-GoLab is currently a single-file Go playground. This roadmap describes a
+GoLab is currently a Go playground. This roadmap describes a
 possible direction for growing it into a structured coding-practice platform.
 It is directional, not a promise or a statement that listed features exist.
 

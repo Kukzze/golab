@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -93,6 +94,40 @@ func TestSnippetRoundTripAndDelete(t *testing.T) {
 	}
 }
 
+func TestSnippetFilesRoundTrip(t *testing.T) {
+	_, h := newSnippetAPI(t, 10)
+	body := `{"files":[{"name":"main.go","content":"package main\n"},{"name":"greet.go","content":"package main\n"}],"input":"Ada"}`
+	req := httptest.NewRequest(http.MethodPost, "/snippets", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var created map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/snippets/"+created["id"], nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var got struct {
+		Files []SourceFile `json:"files"`
+		Input string       `json:"input"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []SourceFile{
+		{Name: "main.go", Content: "package main\n"},
+		{Name: "greet.go", Content: "package main\n"},
+	}
+	if rec.Code != http.StatusOK || !slices.Equal(got.Files, want) || got.Input != "Ada" {
+		t.Fatalf("read: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestSnippetRejectsBadRequests(t *testing.T) {
 	store, h := newSnippetAPI(t, 10)
 	long := strings.Repeat("x", maxCodeSize+1)
@@ -104,6 +139,8 @@ func TestSnippetRejectsBadRequests(t *testing.T) {
 		"large body":     `{"code":"x"` + strings.Repeat(" ", maxBodySize) + `}`,
 		"large trailer":  `{"code":"x"}` + strings.Repeat(" ", maxBodySize),
 		"output field":   `{"code":"x","stdout":"secret"}`,
+		"code and files": `{"code":"x","files":[{"name":"main.go","content":"x"}]}`,
+		"invalid file":   `{"files":[{"name":"../main.go","content":"x"}]}`,
 		"wrong type":     `{"code":1}`,
 		"trailing value": `{"code":"x"}{}`,
 	} {
