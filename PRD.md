@@ -56,12 +56,12 @@ GolangForAll wants a playground that:
 ## 4. Non-goals for the current playground
 
 - Multi-package Go projects.
-- User accounts, saved snippet history, or authentication.
+- User accounts, saved snippet history, or authentication (opt-in share links
+  expire after 30 days; see the README).
 - Challenge libraries, judged submissions, and contests.
 - Support for languages other than Go.
 - Long-running, networked, or background processes.
 - Arbitrary external package downloads during compilation.
-- Persistent snippet storage or shareable URLs.
 - High-availability / multi-region execution infrastructure.
 - Horizontal scaling across multiple runner instances.
 
@@ -104,7 +104,7 @@ GolangForAll wants a playground that:
 | F3 | Run action POSTs `{ code, input }`, or `{ files, input }` for several files, to `${NEXT_PUBLIC_RUNNER_URL}/run` and disables itself while in flight. | ✅ implemented |
 | F4 | Runner returns stdout, stderr, exit code, runtime, compile time, execution time, and total time. | ✅ implemented |
 | F5 | Non-2xx responses and network failures are handled as distinct UI states from program stderr. | ✅ implemented |
-| F6 | UI reflects run state: idle / running / ok / error / connection-error. | ✅ implemented |
+| F6 | UI reflects run state: idle / running / ok / error / cancelled / connection-error. | ✅ implemented |
 | F7 | Backend enforces request, code, input, and captured-output size limits. | ✅ implemented |
 | F8 | Backend enforces separate compile and execution timeouts. | ✅ implemented |
 | F9 | Backend executes submitted code inside Docker-isolated compiler/runtime environments. | ✅ implemented |
@@ -342,12 +342,6 @@ Deployment is currently manual and does not yet provide automated rollback if a 
 
 ### Open question
 
-Should snippets become shareable through persistent URLs?
-
-This would require a persistence mechanism and additional product/design decisions.
-
-### Open question
-
 Should the 5-second runtime timeout remain fixed, or should individual tutorial snippets be able to request different limits?
 
 ---
@@ -357,7 +351,6 @@ Should the 5-second runtime timeout remain fixed, or should individual tutorial 
 * Add rate limiting and abuse protection to `/run`.
 * Surface output truncation explicitly in the UI.
 * Improve timing display so compile time and execution time are both visible to users.
-* Add shareable snippet URLs.
 * Explore pre-warmed compiler/runtime workers to reduce container startup latency.
 * Explore stronger sandboxing such as gVisor or Firecracker if GoLab grows into a larger public execution service.
 * Move deployment from manual SSH + `deploy.sh` to CI/CD.

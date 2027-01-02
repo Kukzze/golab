@@ -39,6 +39,7 @@ the [roadmap](ROADMAP.md) for the staged plan and current limitations.
 - Clear run states: idle → running → succeeded / failed / cancelled / runner unreachable
 - A cancel button that stops the program on the runner too, not only in the browser
 - Sandboxed execution using Docker on the backend
+- Opt-in share links that reopen the code and stdin
 
 ---
 
@@ -57,6 +58,7 @@ golab/
 │   ├── go.mod
 │   ├── main.go                  # HTTP runner service: /health, /run
 │   ├── files.go                 # checks the submitted files
+│   ├── snippets.go              # shared snippet storage: /snippets
 │   ├── deploy.sh                # EC2 deployment script
 │   └── sandbox/
 │       ├── compiler.Dockerfile  # Go compiler image
@@ -143,6 +145,7 @@ The frontend:
 
 * `GET /health`
 * `POST /run`
+* `POST /snippets`, `GET /snippets/{id}`, `DELETE /snippets/{id}` ([shared snippets](#shared-snippets))
 
 For every submission, the runner:
 
@@ -293,6 +296,46 @@ Closing the connection cancels the run. The runner stops the build or the progra
 | `executionMs` | Time spent starting and running the sandboxed program   |
 | `totalMs`     | Total backend processing time                           |
 
+### Shared snippets
+
+Nothing is stored until a user presses **share** and then **create link**. The
+link has the form `/?s=<id>`.
+
+| Request                 | Body or header      | Success                                  |
+| ----------------------- | ------------------- | ---------------------------------------- |
+| `POST /snippets`        | `{ code, input }` or `{ files, input }` | `201` with `{ id, deleteKey, expiresAt }` |
+| `GET /snippets/{id}`    |                     | `200` with `{ code, input, expiresAt }` or `{ files, input, expiresAt }` |
+| `DELETE /snippets/{id}` | `X-Delete-Key: ...` | `204`                                    |
+
+Bad or oversized requests, and unknown fields such as program output, get
+`400`. Unknown or expired IDs get `404`, a wrong delete key gets `403`, and a
+full store gets `507`.
+
+**Storage and retention.** Each snippet is one JSON file in
+`GOLAB_SNIPPET_DIR` (default `data/snippets`, relative to the runner's working
+directory). A snippet expires 30 days after it was created, based on the file's
+modification time, so preserve timestamps when copying the directory. Expired
+files are removed when requested, at startup and hourly. At most 1000 snippets
+are kept.
+
+**Privacy.** A snippet stores the code or source files, the stdin and a SHA-256
+hash of the delete key. It stores no run output, account or IP address. IDs are
+random, but there is no other access control: anyone with the link can read the
+snippet, and the server operator can read the files. Users should not share
+secrets or personal data.
+
+**Deletion.** The creator's browser keeps the delete key in `localStorage` and
+shows a delete button. The share link alone cannot delete a snippet; deletion
+requires the separate key, so anyone who obtains that key can delete it. The
+key is also displayed, for use with `curl`. A lost key cannot be recovered. To
+take down a snippet as the operator, delete `<id>.json` from the data directory.
+
+**Abuse.** There is no rate limiting or content moderation. One client can fill
+all 1000 slots, which blocks new links until snippets expire or are removed.
+Existing links and `/run` keep working. Snippet contents are untrusted text:
+the frontend only puts them in the editor and stdin box, and nothing runs until
+the reader presses run. Add a rate limit at the reverse proxy if this is abused.
+
 ---
 
 ## Limits enforced by the backend
@@ -315,6 +358,8 @@ Closing the connection cancels the run. The runner stops the build or the progra
 | Compiler PID limit         | 128        |
 | Runtime PID limit          | 32         |
 | Runtime network access     | Disabled   |
+| Snippet retention          | 30 days    |
+| Max stored snippets        | 1000       |
 
 Output beyond the configured capture limit is truncated.
 
@@ -356,6 +401,7 @@ PORT=8080
 FRONTEND_URL=http://localhost:3000
 GOLAB_COMPILER_IMAGE=golab-compiler:latest
 GOLAB_RUNTIME_IMAGE=golab-runtime:latest
+GOLAB_SNIPPET_DIR=data/snippets
 ```
 
 ### Build the sandbox images
@@ -407,6 +453,49 @@ Open:
 
 ```text
 http://localhost:3000
+```
+
+---
+
+## Embedding a playground in a tutorial
+
+`/embed` is a narrow, single-column playground with an editor, stdin, a Run
+button, the output and an "Open in GoLab" link that carries the current code to
+the full playground.
+
+1. Allow the tutorial site. Set `GOLAB_EMBED_ORIGINS` on the **frontend** to a
+   space-separated list of origins (scheme, host and optional port, no path),
+   then rebuild; it is read at build time.
+
+   ```bash
+   GOLAB_EMBED_ORIGINS="https://tutorials.example.com https://blog.example.org"
+   ```
+
+   Every page is served with `Content-Security-Policy: frame-ancestors 'self'`
+   plus this list. Unset means only GoLab itself can frame it. Nothing changes
+   on the runner: runs come from the GoLab origin, under the usual limits.
+
+2. Add the frame. The code, and optionally stdin, go in the URL fragment, each
+   encoded with `encodeURIComponent` and limited to 10 KB:
+
+   ```html
+   <iframe
+     title="Go playground: hello world"
+     src="https://golab.golangforall.in/embed#code=ENCODED_CODE&input=ENCODED_STDIN"
+     sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+     style="width: 100%; height: 640px; border: 0"
+   ></iframe>
+   ```
+
+The parent page cannot read or control the frame. The embed uses a plain text
+box, so Tab moves to the next control; there is no syntax highlighting.
+
+A demo is at `http://localhost:3000/embed-demo.html`. The browser test builds
+the frontend, stubs the runner and needs Google Chrome installed:
+
+```bash
+cd frontend
+npm run test:e2e
 ```
 
 ---
@@ -522,7 +611,7 @@ Expected:
 * A program is a single package of up to 10 Go files. Folders, more packages and a `go.mod` of its own are not supported.
 * External package downloads are not supported because compilation runs without network access.
 * The runner currently serializes jobs with a single execution lock because it is designed for a small EC2 instance.
-* There is currently no rate limiting or abuse protection on `/run`.
+* There is currently no rate limiting or abuse protection on `/run` or `/snippets`.
 * Output truncation is enforced, but the frontend does not yet explicitly show when output has been truncated.
 * Compile and execution still incur Docker/container startup overhead.
 * The compiler cache improves warm compilation significantly, but cold compilation can still be slower.
@@ -534,7 +623,7 @@ Expected:
 
 * [ ] Rate limiting / abuse protection on `/run`
 * [ ] Surface output-truncation in the UI
-* [ ] Shareable snippet links
+* [x] Shareable snippet links
 * [ ] Better compiler/runtime timing display
 * [x] Multi-file Go project support
 * [ ] CI-based deployment instead of manual SSH + `deploy.sh`
@@ -573,3 +662,21 @@ This repository is licensed under the [MIT License](LICENSE). Third-party
 dependencies, trademarks, and any assets or content not owned by the project
 remain subject to their respective terms. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for contribution and licensing expectations.
+
+### Runner telemetry
+
+Each request to `/run` gets a fresh `X-Request-ID` response header. Search
+stderr for the matching `request_id` in JSON events. Validation starts the
+trace. Compilation and execution report elapsed milliseconds and exit codes
+when reached. Cleanup reports whether workspace removal succeeded. The final
+event records total elapsed time and the outcome, including busy rejections
+and timeouts. As in the runner response, exit code 124 counts as a timeout.
+These events omit request bodies, headers, program output and workspace paths.
+
+Set `GOLAB_METRICS=1` and restart the runner to enable
+`curl http://127.0.0.1:9090/metrics` on the runner host. Leave this endpoint
+out of public proxy routes. It returns JSON with cumulative
+`requests_by_outcome` counters and `duration_seconds_sum` across all requests.
+Divide the change in duration by the change in total count for the mean over
+a sampling interval. Counters reset on restart. The runner keeps no log files.
+Set retention in the service log collector. The public health check is unchanged.
