@@ -17,6 +17,7 @@ import (
 const (
 	maxCodeSize   = 10 * 1024       // 10 KB
 	maxInputSize  = 10 * 1024       // 10 KB
+	maxBodySize   = 32 * 1024       // 32 KB
 	maxOutputSize = 1 * 1024 * 1024 // 1 MB
 
 	compileTimeout = 90 * time.Second
@@ -92,11 +93,11 @@ func enableCORS(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", frontendURL)
 		w.Header().Set(
 			"Access-Control-Allow-Methods",
-			"GET, POST, OPTIONS",
+			"GET, POST, DELETE, OPTIONS",
 		)
 		w.Header().Set(
 			"Access-Control-Allow-Headers",
-			"Content-Type",
+			"Content-Type, X-Delete-Key",
 		)
 
 		if r.Method == http.MethodOptions {
@@ -265,10 +266,6 @@ func compileInDocker(
 	}
 
 	if ctx.Err() == context.DeadlineExceeded {
-		log.Printf(
-			"Compilation timeout. Removing %s",
-			containerName,
-		)
 
 		removeContainer(containerName)
 
@@ -350,7 +347,7 @@ func runInDocker(
 
 		// Read-only access to compiled binary.
 		"--mount",
-		"type=bind,source="+dir+",target=/workspace,readonly",
+		"type=bind,source=" + dir + ",target=/workspace,readonly",
 
 		"--workdir",
 		"/workspace",
@@ -411,10 +408,6 @@ func runInDocker(
 	// ---------------------------------------------------------
 
 	if ctx.Err() == context.DeadlineExceeded {
-		log.Printf(
-			"Execution timeout. Killing %s",
-			containerName,
-		)
 
 		removeContainer(containerName)
 
@@ -465,6 +458,15 @@ func runInDocker(
 
 func runCode(w http.ResponseWriter, r *http.Request) {
 
+	started := time.Now()
+	logger := requestLogger(w)
+	outcome := "invalid"
+	defer func() {
+		elapsed := time.Since(started)
+		metrics.record(outcome, elapsed)
+		logger.Info("complete", "outcome", outcome, "duration_ms", elapsed.Milliseconds())
+	}()
+	logger.Info("validation")
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
 			"error": "Method not allowed",
@@ -474,6 +476,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 
 	// One execution at a time on the small server.
 	if !runLock.TryLock() {
+		outcome = "busy"
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "Runner is busy. Please try again in a moment.",
 		})
@@ -486,7 +489,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(
 		w,
 		r.Body,
-		32*1024,
+		maxBodySize,
 	)
 
 	var req RunRequest
@@ -528,6 +531,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	outcome = "workspace_error"
 	compilerImage := getenv(
 		"GOLAB_COMPILER_IMAGE",
 		defaultCompilerImage,
@@ -538,17 +542,12 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		defaultRuntimeImage,
 	)
 
-	log.Println("========== NEW DOCKER RUN ==========")
-	log.Printf("Code size: %d bytes", len(req.Code))
-	log.Printf("Input size: %d bytes", len(req.Input))
-
 	// ---------------------------------------------------------
 	// Temporary workspace
 	// ---------------------------------------------------------
 
 	dir, err := os.MkdirTemp("", "golab-*")
 	if err != nil {
-		log.Printf("Workspace error: %v", err)
 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error": "Could not create workspace",
@@ -556,7 +555,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	defer os.RemoveAll(dir)
+	defer func() { logger.Info("cleanup", "success", os.RemoveAll(dir) == nil) }()
 
 	// Container user 10001 needs access.
 	if err := os.Chmod(dir, 0777); err != nil {
@@ -579,8 +578,6 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("Workspace: %s", dir)
-
 	// Total runner time starts after validation/workspace setup.
 	totalStart := time.Now()
 
@@ -588,8 +585,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	// COMPILE
 	// ---------------------------------------------------------
 
-	log.Println("Compiling inside Docker...")
-
+	logger.Info("compile")
 	compileOutput,
 		compileExitCode,
 		compileRuntime,
@@ -599,12 +595,13 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		compilerImage,
 	)
 
+	logger.Info("compile_finished", "duration_ms", compileRuntime, "exit_code", compileExitCode)
 	// Nobody is waiting for an answer any more.
 	if ctx.Err() != nil {
 		return
 	}
-
 	if compileExitCode == 124 {
+		outcome = "compile_timeout"
 		writeJSON(w, http.StatusOK, RunResponse{
 			Stdout:      "",
 			Stderr:      "Compilation timed out after 90 seconds.",
@@ -618,6 +615,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if compileErr != nil {
+		outcome = "compile_error"
 		writeJSON(w, http.StatusOK, RunResponse{
 			Stdout:      "",
 			Stderr:      compileOutput,
@@ -630,14 +628,11 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Println("Compilation successful")
-
 	// ---------------------------------------------------------
 	// RUN
 	// ---------------------------------------------------------
 
-	log.Println("Executing inside Docker...")
-
+	logger.Info("execution")
 	stdout,
 		stderr,
 		exitCode,
@@ -649,11 +644,12 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 		req.Input,
 	)
 
+	logger.Info("execution_finished", "duration_ms", runtimeMs, "exit_code", exitCode)
 	if ctx.Err() != nil {
 		return
 	}
-
 	if exitCode == 124 {
+		outcome = "execution_timeout"
 		writeJSON(w, http.StatusOK, RunResponse{
 			Stdout:      "",
 			Stderr:      "Execution timed out after 5 seconds.",
@@ -667,6 +663,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if runErr != nil {
+		outcome = "execution_error"
 		writeJSON(w, http.StatusOK, RunResponse{
 			Stdout:      stdout,
 			Stderr:      stderr,
@@ -681,6 +678,7 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 
 	// ---------------------------------------------------------
 	// Result
+	outcome = "success"
 	// ---------------------------------------------------------
 
 	writeJSON(w, http.StatusOK, RunResponse{
@@ -695,10 +693,32 @@ func runCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	if os.Getenv("GOLAB_METRICS") == "1" {
+		private := http.NewServeMux()
+		private.Handle("GET /metrics", metrics)
+		go func() {
+			server := &http.Server{Addr: "127.0.0.1:9090", Handler: private, ReadHeaderTimeout: 5 * time.Second}
+			if err := server.ListenAndServe(); err != nil {
+				log.Printf("metrics unavailable: %v", err)
+			}
+		}()
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/health", health)
 	mux.HandleFunc("/run", runCode)
+
+	snippets := &snippetStore{
+		dir: getenv("GOLAB_SNIPPET_DIR", defaultSnippetDir),
+		max: maxSnippets,
+	}
+	snippets.register(mux)
+	go func() {
+		for {
+			snippets.cleanup()
+			time.Sleep(time.Hour)
+		}
+	}()
 
 	handler := enableCORS(mux)
 

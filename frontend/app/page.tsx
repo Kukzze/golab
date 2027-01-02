@@ -1,20 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import Image from "next/image";
-
-const DEFAULT_CODE = `package main
-
-import "fmt"
-
-func main() {
-\tvar name string
-\tfmt.Scanln(&name)
-
-\tfmt.Println("Hello", name)
-}
-`;
+import { DEFAULT_CODE } from "@/lib/default-code";
+import { useSharedCode } from "@/lib/shared-code";
 
 type RunResponse = {
   stdout: string;
@@ -34,9 +24,36 @@ type RunState =
   | "cancelled"
   | "connection-error";
 
+type Shared = { id: string; deleteKey: string | null };
+
+const RUNNER_URL =
+  process.env.NEXT_PUBLIC_RUNNER_URL || "http://localhost:8080";
+
+const keyName = (id: string) => `golab-delete:${id}`;
+
+// Storage can be blocked by the browser. Sharing still works without it.
+function savedKey(id: string) {
+  try {
+    return localStorage.getItem(keyName(id));
+  } catch {
+    return null;
+  }
+}
+
+async function errorMessage(response: Response) {
+  try {
+    const data = await response.json();
+    if (data.error) return data.error as string;
+  } catch {}
+  return `runner error (${response.status})`;
+}
+
 export default function Home() {
-  const [code, setCode] = useState(DEFAULT_CODE);
-  const [input, setInput] = useState("Dhawal");
+  const embedShared = useSharedCode();
+  const [typedCode, setCode] = useState<string | null>(null);
+  const [typedInput, setInput] = useState<string | null>(null);
+  const code = typedCode ?? embedShared.code ?? DEFAULT_CODE;
+  const input = typedInput ?? embedShared.input ?? "Dhawal";
   const [stdout, setStdout] = useState("");
   const [stderr, setStderr] = useState("");
   const [runtimeMs, setRuntimeMs] = useState<number | null>(null);
@@ -50,6 +67,96 @@ export default function Home() {
   function cancelRun() {
     controller.current?.abort();
     setState("cancelled");
+  }
+
+  const [confirming, setConfirming] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [sharedSnippet, setSharedSnippet] = useState<Shared | null>(null);
+  const [shareNotice, setShareNotice] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  // Open a shared snippet from /?s=<id>.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("s");
+    if (!id) return;
+    const controller = new AbortController();
+
+    async function load(id: string) {
+      setLoading(true);
+      setShareNotice("loading shared snippet…");
+      try {
+        const response = await fetch(
+          `${RUNNER_URL}/snippets/${encodeURIComponent(id)}`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) {
+          setShareNotice(await errorMessage(response));
+        } else {
+          const data = await response.json();
+          setCode(data.code);
+          setInput(data.input);
+          setSharedSnippet({ id, deleteKey: savedKey(id) });
+          setShareNotice(
+            `shared snippet, expires ${new Date(data.expiresAt).toLocaleDateString()}`,
+          );
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        setShareNotice("could not load the shared snippet");
+      }
+      setLoading(false);
+    }
+
+    load(id);
+    return () => controller.abort();
+  }, []);
+
+  async function createLink() {
+    setSharing(true);
+    setShareNotice("saving…");
+    try {
+      const response = await fetch(`${RUNNER_URL}/snippets`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, input }),
+      });
+      if (!response.ok) {
+        setShareNotice(await errorMessage(response));
+      } else {
+        const { id, deleteKey } = await response.json();
+        try {
+          localStorage.setItem(keyName(id), deleteKey);
+        } catch {}
+        setSharedSnippet({ id, deleteKey });
+        setConfirming(false);
+        setShareNotice("link created. it expires in 30 days.");
+      }
+    } catch {
+      setShareNotice("could not reach the GoLab runner");
+    }
+    setSharing(false);
+  }
+
+  async function deleteSnippet({ id, deleteKey }: Shared) {
+    if (!deleteKey || !window.confirm("Delete this shared snippet?")) return;
+    try {
+      const response = await fetch(`${RUNNER_URL}/snippets/${id}`, {
+        method: "DELETE",
+        headers: { "X-Delete-Key": deleteKey },
+      });
+      if (!response.ok) {
+        setShareNotice(await errorMessage(response));
+        return;
+      }
+      try {
+        localStorage.removeItem(keyName(id));
+      } catch {}
+      window.history.replaceState(null, "", window.location.pathname);
+      setSharedSnippet(null);
+      setShareNotice("snippet deleted. the link no longer works.");
+    } catch {
+      setShareNotice("could not reach the GoLab runner");
+    }
   }
 
   async function runCode() {
@@ -66,11 +173,8 @@ export default function Home() {
     setExitCode(null);
 
     try {
-      const runnerURL =
-        process.env.NEXT_PUBLIC_RUNNER_URL || "http://localhost:8080";
-
       const send = () =>
-        fetch(`${runnerURL}/run`, {
+        fetch(`${RUNNER_URL}/run`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ code, input }),
@@ -155,6 +259,65 @@ export default function Home() {
         </a>
       </header>
 
+      {(confirming || sharedSnippet || shareNotice) && (
+        <section className="share-bar" aria-label="Share snippet">
+          <p role="status">{shareNotice}</p>
+
+          {confirming && (
+            <>
+              <p>
+                Sharing stores your code and stdin on the GoLab server for 30
+                days. Anyone with the link can read them. Output is not saved.
+                Do not include passwords, keys or personal data.
+              </p>
+              <button
+                className="share-btn"
+                onClick={createLink}
+                disabled={sharing}
+              >
+                create link
+              </button>
+              <button
+                className="share-btn"
+                onClick={() => {
+                  setConfirming(false);
+                  setShareNotice("");
+                }}
+                disabled={sharing}
+              >
+                cancel
+              </button>
+            </>
+          )}
+
+          {!confirming && sharedSnippet && (
+            <>
+              <input
+                className="share-link"
+                aria-label="Share link"
+                readOnly
+                value={`${window.location.origin}/?s=${sharedSnippet.id}`}
+                onFocus={(e) => e.target.select()}
+              />
+              {sharedSnippet.deleteKey && (
+                <>
+                  <span>
+                    delete key (kept in this browser):{" "}
+                    <code>{sharedSnippet.deleteKey}</code>
+                  </span>
+                  <button
+                    className="share-btn"
+                    onClick={() => deleteSnippet(sharedSnippet)}
+                  >
+                    delete snippet
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </section>
+      )}
+
       <div className="golab-grid">
         {/* Left column */}
         <section className="golab-col">
@@ -182,7 +345,7 @@ export default function Home() {
                 )}
                 <button
                   onClick={runCode}
-                  disabled={isRunning}
+                  disabled={isRunning || loading}
                   className="run-btn"
                   aria-label="Run Go program"
                 >
@@ -192,6 +355,16 @@ export default function Home() {
                   </span>
                 </button>
               </div>
+              <button
+                onClick={() => {
+                  setConfirming(true);
+                  setShareNotice("");
+                }}
+                disabled={loading || sharing}
+                className="share-btn"
+              >
+                share
+              </button>
             </div>
 
             <div className="editor-wrap">
@@ -212,6 +385,8 @@ export default function Home() {
                   });
                 }}
                 options={{
+                  ariaLabel: "Go code editor, main.go",
+                  readOnly: loading,
                   minimap: { enabled: false },
                   fontSize: 14,
                   fontFamily:
@@ -229,11 +404,18 @@ export default function Home() {
 
           <div className="term-window term-window-input">
             <div className="term-bar">
-              <span className="term-path">stdin</span>
-              <span className="term-hint">fed to fmt.Scan / os.Stdin</span>
+              <label className="term-path" htmlFor="program-input">
+                stdin<span className="sr-only"> (program input)</span>
+              </label>
+              <span id="program-input-hint" className="term-hint">
+                fed to fmt.Scan / os.Stdin
+              </span>
             </div>
             <textarea
+              id="program-input"
+              aria-describedby="program-input-hint"
               value={input}
+              readOnly={loading}
               onChange={(e) => setInput(e.target.value)}
               placeholder="type program input here..."
               className="stdin-area"
@@ -243,7 +425,7 @@ export default function Home() {
         </section>
 
         {/* Right column */}
-        <section className="term-window golab-output">
+        <section className="term-window golab-output" aria-label="Program output">
           <div className="term-bar">
             <div className="term-dots">
               <span className="dot dot-red" />
@@ -262,14 +444,24 @@ export default function Home() {
             )}
             {state === "running" && (
               <p className="output-empty output-empty-running">
-                building binary, streaming output…
+                compiling and running program…
               </p>
             )}
             {state === "cancelled" && (
               <p className="output-empty">run cancelled.</p>
             )}
-            {stdout && <pre className="output-stdout">{stdout}</pre>}
-            {stderr && <pre className="output-stderr">{stderr}</pre>}
+            {stdout && (
+              <>
+                <h2 className="sr-only">Standard output</h2>
+                <pre className="output-stdout">{stdout}</pre>
+              </>
+            )}
+            {stderr && (
+              <>
+                <h2 className="sr-only">Error output</h2>
+                <pre className="output-stderr">{stderr}</pre>
+              </>
+            )}
           </div>
 
           <div className="output-status">
@@ -502,6 +694,56 @@ export default function Home() {
           opacity: 0.7;
         }
 
+        .share-btn {
+          background: transparent;
+          border: 1px solid var(--panel-border);
+          border-radius: 6px;
+          padding: 4px 10px;
+          font-family: inherit;
+          font-size: 12px;
+          color: var(--text);
+          cursor: pointer;
+        }
+
+        .share-btn:hover:not(:disabled) {
+          border-color: var(--cyan);
+        }
+
+        .share-btn:disabled {
+          cursor: not-allowed;
+          opacity: 0.7;
+        }
+
+        .share-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px 12px;
+          width: 100%;
+          max-width: 1440px;
+          margin: 12px auto 0;
+          font-size: 12px;
+          overflow-wrap: anywhere;
+        }
+
+        .share-bar p {
+          margin: 0;
+        }
+
+        .share-bar p:empty {
+          position: absolute;
+        }
+
+        .share-link {
+          flex: 1 1 260px;
+          background: var(--panel);
+          border: 1px solid var(--panel-border);
+          border-radius: 6px;
+          padding: 4px 8px;
+          color: var(--text);
+          font-family: inherit;
+        }
+
         .run-caret {
           color: var(--green);
           font-weight: 600;
@@ -637,6 +879,7 @@ export default function Home() {
 
         a:focus-visible,
         button:focus-visible,
+        input:focus-visible,
         textarea:focus-visible {
           outline: 2px solid var(--cyan);
           outline-offset: 2px;
@@ -655,5 +898,19 @@ function StatusPill({ state }: { state: RunState }) {
     cancelled: "cancelled",
     "connection-error": "no runner",
   };
-  return <span className={`status-pill ${state}`}>{labels[state]}</span>;
+  const announcements: Record<RunState, string> = {
+    idle: "Ready to run",
+    running: "Running Go program",
+    ok: "Program completed successfully",
+    error: "Program failed",
+    cancelled: "Run cancelled",
+    "connection-error": "Could not reach the GoLab runner",
+  };
+
+  return (
+    <span className={`status-pill ${state}`} role="status" aria-atomic="true">
+      <span aria-hidden="true">{labels[state]}</span>
+      <span className="sr-only">{announcements[state]}</span>
+    </span>
+  );
 }
