@@ -303,9 +303,10 @@ and the server operator can read the files. Users should not share secrets or
 personal data.
 
 **Deletion.** The creator's browser keeps the delete key in `localStorage` and
-shows a delete button. The key is also displayed, for use with `curl`. A lost
-key cannot be recovered. To take down a snippet as the operator, delete
-`<id>.json` from the data directory.
+shows a delete button. The share link alone cannot delete a snippet; deletion
+requires the separate key, so anyone who obtains that key can delete it. The
+key is also displayed, for use with `curl`. A lost key cannot be recovered. To
+take down a snippet as the operator, delete `<id>.json` from the data directory.
 
 **Abuse.** There is no rate limiting or content moderation. One client can fill
 all 1000 slots, which blocks new links until snippets expire or are removed.
